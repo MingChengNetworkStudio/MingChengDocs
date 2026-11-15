@@ -108,17 +108,16 @@ export function AiModels() {
   return (
     <div className="my-6">
       {flagship && exampleCost && (
-        <div className="mb-4 rounded-lg border border-fc-border bg-fc-muted/50 px-4 py-3 text-sm">
-          <p className="m-0">
-            举个例子：如果你使用的是{" "}
-            <code>{flagship.id}</code>——目前价格最高的模型，价格为输入{" "}
-            <b>{flagship.priceInput}</b> 元、输出 <b>{flagship.priceOutput}</b>{" "}
-            元每百万 token。让它读一份 {EXAMPLE_INPUT_CHARS} 字的产品说明书、再写一篇{" "}
+        <blockquote>
+          <p>
+            如果你使用的是 {flagship.id}——目前价格最高的模型，它的价格是输入{" "}
+            {flagship.priceInput} 元每百万 token，输出 {flagship.priceOutput} 元每百万
+            token。让它读一份 {EXAMPLE_INPUT_CHARS} 字的产品说明书，再写一篇{" "}
             {EXAMPLE_OUTPUT_CHARS} 字的推广文案，一次成本
-            {formatExampleCost(exampleCost.perCall)}；如果每天做 {EXAMPLE_DAILY_CALLS}{" "}
+            {formatExampleCost(exampleCost.perCall)}。如果每天做 {EXAMPLE_DAILY_CALLS}{" "}
             次这样的操作，一天总共{formatExampleCost(exampleCost.daily)}。
           </p>
-        </div>
+        </blockquote>
       )}
       <table>
         <thead>
