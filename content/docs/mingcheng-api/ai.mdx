@@ -26,6 +26,18 @@ Authorization: Bearer Eternal-K1aURbTQHzpB...（64 位设备 key）
 - 应用须启用 `ai` 服务，否则 403；Key 无效 401；额度不足 402。
 - Anthropic 端点也接受 `x-api-key: <appname>-<apiKey>`。
 
+### 商品独立凭证（mcap_）
+
+除设备 apiKey 外，也接受商品商店（item 类型商品）发放的**独立凭证**：
+
+```
+Authorization: Bearer mcap_<64位凭证>
+```
+
+- 服务端在设备表查不到且 Key 带 `mcap_` 前缀时，按商品订单凭证校验（凭证激活、订单已支付、应用匹配、账户未封禁）。
+- 计费按凭证自身的分模块额度（次数 / 金额）原子扣减，与设备额度相互独立，不写设备用量表。
+- `/v1/usage` 对此类凭证返回该凭证的 `quota` / `used` / `remaining` / `mode`。
+
 ---
 
 ## 端点
@@ -38,6 +50,19 @@ Authorization: Bearer Eternal-K1aURbTQHzpB...（64 位设备 key）
 | GET | `/api/v2/ai/v1/usage` | 查询当前设备累计用量与分模型明细 |
 
 请求体分别是标准 OpenAI Chat Completions / Anthropic Messages 结构（`model`、`messages`、`system`、`max_tokens`、`stream`、`tools`、`temperature` 等）。
+
+## 流式（SSE）行为
+
+- SSE 响应头在**上游响应头到齐后**才返回：上游异常均以**真实 HTTP 状态码**返回，客户端可正常进错误分支——连接失败 **502**（含上游根因）、上游响应头等待超时 **504**（流式等待 100s）、上游 4xx / 5xx **状态码透传**、上游 200 但响应非 SSE **502**（预占释放 / 预扣退回）。
+- 仅**空流 / 流中途异常**（响应头已发出、无法再改状态码）改用**流内 error 事件**（OpenAI 形态 `data: {"error":...}` + `[DONE]`；Anthropic 形态 `event: error`）。客户端也应处理 error 事件兜底。
+- **SSE 保活**：流式静默期间每 10s 下发注释行 `: ping`（SSE 规范中客户端会忽略注释，但字节持续流动）——思考型模型首 token 前的长静默不会触发中间层空闲断连（如 Cloudflare 100s 超时）。
+- 非流式请求读取上游响应体有 300s 死线，超时返回 504。
+
+## 思考（thinking）兼容
+
+- 请求体可传 `thinking` 档位：`off` / `low` / `mid` / `high`。中转层按上游自动翻译——Anthropic → `thinking.budget_tokens`（1024 / 2048 / 4096）、OpenAI 系 → `reasoning_effort`、GLM → `enable_thinking`（GLM `off` 显式 `enable_thinking:false`，其余上游 `off` 仅剥除该参数）。
+- **思考内容双字段输出**：思考型上游的推理内容在响应中同时下发 `reasoning_content`（DeepSeek / GLM 风格）与 `reasoning`（OpenRouter / Vercel 风格）两个字段，非流式 `message` 中两字段同值；同协议透传时不改写上游原始字段。
+- **工具调用守卫**：消息历史包含 `tool` 结果或 assistant `tool_calls` 时不注入 thinking（Anthropic 要求回传 thinking 块签名，OpenAI 协议客户端无法做到，否则 400）。
 
 ---
 
@@ -72,7 +97,7 @@ Authorization: Bearer Eternal-K1aURbTQHzpB...（64 位设备 key）
 
 ## 用量查询
 
-`GET /v1/usage`（用同一个复合 key 鉴权）返回该设备的累计调用与各模型用量。用量存于该应用独立的滚动表 `<appname>_ai_usage`（仅 usage/free-usage 应用记录，按「授权设备 × 模型」累计）：
+`GET /v1/usage`（用同一个复合 key 鉴权）返回该设备（或 mcap_ 凭证）的累计调用与各模型用量。设备用量按「授权设备 × 模型」累计（`appname + onlyId` 唯一），凭证用量按凭证自身额度统计：
 
 ```json
 {
@@ -96,7 +121,7 @@ Authorization: Bearer Eternal-K1aURbTQHzpB...（64 位设备 key）
 
 ```js
 const openai = new OpenAI({
-  baseURL: 'https://你的域名/api/v2/ai/v1',
+  baseURL: 'https://api.b4qaq.cn/api/v2/ai/v1',
   apiKey: 'Eternal-<设备apiKey>'
 });
 
@@ -110,7 +135,7 @@ await openai.chat.completions.create({
 **Anthropic 协议：**
 
 ```bash
-curl https://你的域名/api/v2/ai/v1/messages \
+curl https://api.b4qaq.cn/api/v2/ai/v1/messages \
   -H "Authorization: Bearer Eternal-<设备apiKey>" \
   -H "anthropic-version: 2023-06-01" \
   -H "content-type: application/json" \
@@ -120,19 +145,28 @@ curl https://你的域名/api/v2/ai/v1/messages \
 
 ---
 
-## 计费
+## 计费与预授权
 
 按**应用计费模式**与**该模型配置的单价**结算，每次调用计一次：
 
 | 应用 billingMode | 计费方式 |
 |---|---|
-| `usage` / `free-usage` | 金额。模型配了 token 单价（`priceInput`/`priceOutput`）时按真实 token 后置结算：`输入token × priceInput + 输出token × priceOutput`（单价：元 / 百万 token）；未配则按 `costUsage`（元 / 次）固定扣 |
+| `usage` / `free-usage` | 金额。模型配了 token 单价（`priceInput`/`priceOutput`）时按真实 token 结算：`输入token × priceInput + 输出token × priceOutput`（单价：元 / 百万 token）；未配则按 `costUsage`（元 / 次）固定扣 |
 | `normal` / `free-limit` | 次数额度，每次扣 `costRequest`（默认 1） |
 | `subscribe` | 订阅期内不限次，仅校验到期 |
 | `free-share` | 免费用户走共享计数 |
 
+按量（金额）模型采用**转发前预占 + 响应后结算**，杜绝「请求结束才扣款」的欠费窗口：
+
+1. 转发前按「本地估算输入 token（CJK≈1、拉丁≈4 字符/token）＋ `max_tokens`（缺省 1024、上限 32000）的最坏输出」算出最坏金额并原子预占，**余额必须为正**才放行；余额一旦被预占耗尽，新请求立即 402。
+2. 上游返回 4xx/5xx 或请求失败 → **全额释放预占**。
+3. 响应完成后按**上游真实 `usage`** 结算（多退少补）；上游未回 usage 时按**本地实际产出计数**兜底（流式边流边累计正文 / 思考 / 工具参数字数），完全无用量信息（如流中断）时输入按请求估算、输出按 0 计。
+4. 允许当前这一单小幅透支（信用额度 ≈ 一个在途请求）；透支后新请求被拦，充值后恢复。
+
+非 token 模型（按次 / 固定金额）仍在转发前按 `costRequest` / `costUsage` 预扣，请求失败退回。
+
 <Callout type="info">
-token 用量取自上游返回的 `usage`：非流式读响应体；流式从 SSE 末尾的 usage 事件累加。token 计费为**后置结算**（转发前仅校验余额 > 0），固定单价为**转发前预扣**；上游返回错误（≥400）不扣费。
+token 用量优先级：上游 `usage` ＞ 本地实际产出计数 ＞ 输入按请求估算、输出按 0 计。非流式读响应体；流式从 SSE 末尾的 usage 事件累加（OpenAI 上游自动带 `stream_options.include_usage`）；Anthropic 的 cache token 计入输入。上游返回错误（≥400）不扣费。
 </Callout>
 
 ---

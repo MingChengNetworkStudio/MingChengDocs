@@ -4,6 +4,8 @@ icon: Key
 description: 设备激活、凭证获取、设备信息/额度查询、服务器时间与公开统计
 ---
 
+import { Tabs, Tab } from "fumadocs-ui/components/tabs";
+
 > 模块类型：system ｜ 基础路径：`/api/v2`（无模块名前缀）｜ 鉴权：none / 设备 APIKey
 
 ## 跳转支付
@@ -20,16 +22,16 @@ description: 设备激活、凭证获取、设备信息/额度查询、服务器
 |------|------|------|------|
 | `appname` | path | 是 | 应用名（`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`） |
 | `data` | query | 是 | 需 URL 编码，格式 `设备名.设备ID.唯一ID.时间戳`，4 段以 `.` 分隔；各段 ≤255 字符、无控制字符，`设备ID`/`唯一ID` 非空 |
-| `planOrder` | query | 否 | 如果应用有多档，可以使用此参数指定档位，默认为0的整数（JSON索引） |
-| `num` | query | 否 | 购买的份数(多用于计费类应用),正整数，默认 1 |
+| `planOrder` | query | 否 | 如果应用有多档，可以使用此参数指定档位，默认为0的整数（JSON索引）；超出档位数量且在 `billingNum` 范围内时视为**免费档** |
+| `num` | query | 否 | 购买数量（SKU count，多用于计费类应用），正整数，默认 1 |
 
 <Callout type="info">
-`data` 的第 4 段时间戳在此接口可传任意值,服务端不做校验
+此接口不使用 `data` 的第 4 段时间戳（服务端以服务器当前时间为准），可传任意值。
 </Callout>
 
-**返回：** **302 Redirect** 到爱发电收银台（`Location: <afdianUrl>&remark=...`），无 JSON body。
+**返回：** **302 Redirect** 到爱发电收银台（内部拼接 `planId`+`skuId`+`remark`，`productType` 自动判断），无 JSON body；命中免费档时不跳转，直接返回 `{ "status": 200, "result": { "mode": "free" } }`。
 
-**错误：** 400 `data` 缺失/格式错误；404 应用不存在；500 应用未配置支付链接或私钥。
+**错误：** 400 `data` 缺失/格式错误；404 应用不存在或方案未配置；500 私钥错误。
 
 ---
 
@@ -60,13 +62,124 @@ description: 设备激活、凭证获取、设备信息/额度查询、服务器
   "status": 200,
   "result": {
     "APIKey": "<64 位设备密钥>",
-    "signature": "<对 APIKey 的 RSA-SHA256 签名(base64)>"
+    "signature": "<对 APIKey 的 RSA-SHA256 签名(base64)>",
+    "deviceSignature": "<对设备身份三元组的 RSA-SHA256 签名(base64)>"
   }
 }
 ```
 
-- `signature` 用应用私钥签名，客户端可用内置应用公钥**离线校验**授权
+- `signature` 用应用私钥签名，客户端可用内置应用公钥**离线校验**授权；免费 / 付费设备均返回
+- `deviceSignature` 是对设备身份三元组拼接串 `设备名.设备ID.唯一ID` 的 RSA-SHA256 签名(base64)，相当于**设备身份证书**：设备端可用内置应用公钥**离线核验**——通过即表示服务端认可该设备身份、本地配置未被篡改；失败说明身份信息被改动或签名不匹配。三元组稳定不变，签名不含时间戳、**长期有效**；它防的是本地身份篡改，不防整套凭证复制（防盗版根本仍是唯一 ID 唯一 + 在线校验）
 - 每次调用都会**轮换**该设备的 APIKey，客户端应以最新返回为准。
+
+### 调用示例
+
+<Tabs items={['Vela', 'Node.js', 'Java', 'Python']}>
+<Tab value="Vela">
+
+真实快应用参考实现（`@system.crypto` 回调式验签）。`data` 四段直接取 `@system.device` `getDeviceInfo` 的原始字段：`product`（设备名）、`deviceId`（设备ID）、`serial`（唯一ID）：
+
+```js
+async refreshAuth() {
+    let verifyUrl = 'https://api.b4qaq.cn/api/v2/verifyCheck/' + `Eclipse?data=${encodeURIComponent(`${this.info.product}.${this.info.deviceId}.${this.info.serial}.${Math.floor(Date.now() / 1000)}`)}`;
+    try {
+      console.log('[验证] 请求 URL:', verifyUrl);
+      const Req = await global.fetchManager.sendFetch(verifyUrl, false);
+      if(Req.status == 200){
+        crypto.verify({
+          data: Req.result.APIKey,           // 被签名内容：APIKey
+          algo: 'RSA-SHA256',
+          publicKey: `-----BEGIN PUBLIC KEY-----
+...此处内置你自己的应用公钥...
+-----END PUBLIC KEY-----`,
+          signature: Req.result.signature,   // base64 签名
+          success: async (res) => {
+            // 验签通过：APIKey 每次调用都会轮换，持久保存并以最新返回为准
+            await global.storageManager.saveSettings({APIKey: Req.result.APIKey})
+          },
+          fail: function(data, code) {
+            global.uiAdm.MessageBox(`[E10]签名验证失败,${code}`)
+          }
+        });
+      }else{
+        global.uiAdm.MessageBox(`[E${Req.status}]验证失败,${Req.result}`)
+      }
+    }catch(e){
+      global.uiAdm.MessageBox(`[E11]验证失败,${e.message || JSON.stringify(e)}`)
+    }
+  },
+```
+
+</Tab>
+
+<Tab value="Node.js">
+
+```js
+const crypto = require('node:crypto');
+
+const data = encodeURIComponent(`${deviceName}.${deviceId}.${onlyId}.${Math.floor(Date.now() / 1000)}`);
+const res = await fetch(`https://api.b4qaq.cn/api/v2/verifyCheck/${appname}?data=${data}`);
+const { status, result } = await res.json();
+
+if (status === 200) {
+  // 用内置应用公钥离线校验授权签名（RSA-SHA256 / PKCS#1 v1.5）
+  const ok = crypto.createVerify('RSA-SHA256')
+    .update(result.APIKey)
+    .verify(publicKeyPem, result.signature, 'base64');
+  if (ok) {
+    // 校验通过：保存 result.APIKey（每次调用都会轮换，以最新返回为准）
+  }
+}
+```
+
+</Tab>
+
+<Tab value="Java">
+
+```java
+String data = URLEncoder.encode(
+        deviceName + "." + deviceId + "." + onlyId + "." + epochSecond, "UTF-8");
+HttpRequest request = HttpRequest.newBuilder(
+        URI.create("https://api.b4qaq.cn/api/v2/verifyCheck/" + appname + "?data=" + data))
+        .GET().build();
+// 发送后用任意 JSON 库解析出 result.APIKey 与 result.signature，再离线验签：
+PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(
+        new X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY_BASE64)));
+Signature verifier = Signature.getInstance("SHA256withRSA");
+verifier.initVerify(publicKey);
+verifier.update(result.APIKey.getBytes(StandardCharsets.UTF_8));
+boolean ok = verifier.verify(Base64.getDecoder().decode(result.signature));
+```
+
+</Tab>
+
+<Tab value="Python">
+
+```python
+import base64, json, time, urllib.parse, urllib.request
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+data = urllib.parse.quote(f"{device_name}.{device_id}.{only_id}.{int(time.time())}", safe="")
+resp = urllib.request.urlopen(
+    f"https://api.b4qaq.cn/api/v2/verifyCheck/{appname}?data={data}", timeout=10)
+result = json.loads(resp.read())["result"]
+
+public_key = serialization.load_pem_public_key(PUBLIC_KEY_PEM)
+public_key.verify(
+    base64.b64decode(result["signature"]),
+    result["APIKey"].encode(),
+    padding.PKCS1v15(),
+    hashes.SHA256(),
+)  # 验签通过正常返回；失败抛出 InvalidSignature
+```
+
+</Tab>
+</Tabs>
+
+<Callout type="info">
+`deviceSignature` 的校验方式与 `signature` 完全相同，只是被签名内容换成三元组拼接串 `设备名.设备ID.唯一ID`（不含时间戳，可离线长期校验）。
+</Callout>
 
 **错误：**
 
@@ -113,9 +226,11 @@ description: 设备激活、凭证获取、设备信息/额度查询、服务器
 | billingMode | 追加字段 |
 |---|---|
 | `subscribe`（订阅制） | `expiredAt`：到期时间 `"YYYY-MM-DD HH:MM:SS"`（受 `UTCoffset` 影响）；订阅期内不限量 |
-| `usage` / `free-usage`（按量制） | `remainingAmount`：剩余余额（字符串） |
+| `usage` / `free-usage`（按量制） | `totalAmount` / `usedAmount` / `remainingAmount`：总额度（含 AI 中转消费）/ 已用 / 剩余金额（字符串；金额按 4 位小数精度扣费与存储） |
 | `normal` / `free-limit`（买断/次数制） | `ALLRequests`、`UseRequests`、`FreeRequests`：总额 / 已用 / 剩余（字符串） |
-| `free-share`（免费共享池） | 免费用户取共享计数器的 `ALLRequests`/`UseRequests`/`FreeRequests`；付费用户取本设备 |
+| `free-share`（免费共享池） | 同样返回 `ALLRequests`/`UseRequests`/`FreeRequests`；免费用户取共享池计数器，付费用户取本设备 |
+
+设备挂载了附加包（addon 商品）时，另返回 `addons` 明细数组：`[{ "orderId": 1, "productName": "…", "num": 100, "used": 3, "paidAt": "…" }]`（附加包次数与支付时间）。附加包扣费为**覆盖式按次**：包有剩余次数时本次调用只扣包、设备内置额度不动，耗尽后自动回落内置计费。
 
 **错误：** 401 缺少鉴权 / Key 无效 / 设备被封禁或过期；404 设备或应用不存在。
 

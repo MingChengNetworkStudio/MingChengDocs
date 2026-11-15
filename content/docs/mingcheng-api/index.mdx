@@ -13,12 +13,13 @@ import {
   CreditCardIcon,
   MagicWandIcon,
   WrenchIcon,
+  GlobeIcon,
   NetworkIcon,
 } from "@phosphor-icons/react/dist/ssr";
 
 # 简介
 
-MingChengAPI 是一个高自由度、开放的第三方快应用 API 服务，为开发者提供设备验证、天气数据、邮件服务、AI 模型中转、AI 任务、设备隧道等功能。
+MingChengAPI 是一个高自由度、开放的第三方快应用 API 服务，为开发者提供设备验证、天气数据、邮件服务、AI 模型中转、AI 任务、联网搜索、设备隧道等功能。
 其具有可拓展性强，开发者友好，稳定安全等特点。
 
 ## API基础信息
@@ -50,8 +51,11 @@ Verify(设备验证) < User(普通用户) < Dev(开发者) < ROOT(超级管理�
 ### 1. 注册账号
 进入https://api.b4qaq.cn/ 点击右上角注册，按照提示注册，并使用邮箱激活
 ### 2. 申请提权
-联系QQ 525148989或向525148989@qq.com发送邮件，明确说明需要使用API，需要提权
+联系QQ 525148989或向525148989@qq.com发送邮件，明确说明需要使用API，需要提权  
 获得提权后重新登录，即可进入管理后台
+<Callout type="warn">
+如果不提权无法进入管理后台！
+</Callout>
 ### 3. 爱发电接入
 <Callout type="warn">
 请先完成爱发电认证!
@@ -71,7 +75,7 @@ https://api.b4qaq.cn/api/v2/payment/afdian/webhook
 <Callout type="warn">
 注册后请进行权限申请，否则无法进入后台进行应用操作！详见[权限等级](#权限等级)介绍
 </Callout>
-进入后台`管理面板 -> 应用管理 -> 添加应用`按照如图所示填写信息
+进入后台`管理面板 -> 应用管理 -> 创建应用`按照如图所示填写信息
 <ImageZoom
   src="/assets/images/docs/MingChengAPI/createAPP.png"
   alt="创建应用"
@@ -82,8 +86,8 @@ https://api.b4qaq.cn/api/v2/payment/afdian/webhook
   src="/assets/images/docs/MingChengAPI/afd2.png"
   alt="afd2"
 />
-<Callout type="warn">
-不要嫌URL过长！反正新版API会自动处理
+<Callout type="warn"> 
+不要嫌URL过长！原样复制即可，API会自动处理
 </Callout>
 至此一切大功告成！
 
@@ -124,6 +128,13 @@ https://api.b4qaq.cn/api/v2/payment/afdian/webhook
     href="/docs/mingcheng-api/aitool"
   >
     兼容弱网设备的异步 AI 对话 / 工具调用任务（轮询取结果）
+  </Card>
+  <Card
+    icon={<GlobeIcon className="text-cyan-400" weight="duotone" />}
+    title="联网搜索"
+    href="/docs/mingcheng-api/websearch"
+  >
+    智谱联网搜索（隐藏上游 Key）与网页抓取（正文提取 / 原始源码）
   </Card>
   <Card
     icon={<NetworkIcon className="text-pink-400" weight="duotone" />}

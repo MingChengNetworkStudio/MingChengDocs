@@ -38,14 +38,14 @@ description: 邮箱概览、邮件列表/搜索、收发邮件、文件夹、草
 | 路径 | 额外请求体字段 | 说明 / result |
 |---|---|---|
 | `/overview/:appname` | — | 邮箱概览（文件夹 / 未读等统计） |
-| `/list/:appname` | `start?`、`end?`、`folder?`、`textOverflow?`、`UTCoffset?` | 邮件摘要列表（分页） |
-| `/starred/:appname` | 同 list | 星标邮件列表 |
-| `/info/:appname` | `emailId`、`folder`、`Type?='json'`、`textOverflow?`、`UTCoffset?`、`markRead?=true` | 单封邮件完整内容（正文 / 附件列表 / 时间）；`markRead:false` 只预览不置已读 |
-| `/folders/:appname` | — | 邮箱文件夹列表 |
-| `/search/:appname` | `keyword`、`start?`、`end?`、`folder?`、`textOverflow?`、`UTCoffset?` | 关键词搜索结果 |
+| `/list/:appname` | `start?`、`end?`、`folder?`、`textOverflow?`、`UTCoffset?`、`since?`、`before?` | 邮件摘要列表（分页）；`since` / `before` 为 `YYYY-MM-DD` 日期筛选（可只传一个）；每封摘要含 `hasAttachment`（依据 BODYSTRUCTURE 判定，不下载正文） |
+| `/starred/:appname` | `start?`、`end?`、`textOverflow?`、`UTCoffset?`（`folder` 被忽略） | 星标邮件列表：优先读取 `\Flagged` 特殊文件夹，否则跨全部文件夹聚合、按 Message-ID 去重、时间倒序（尽力而为，耗时随文件夹数增加） |
+| `/info/:appname` | `emailId`、`folder`、`Type?='json'`、`textOverflow?`、`UTCoffset?`、`markRead?=true` | 单封邮件完整内容（正文 / 附件列表 / 时间），含 `from`、`sender`（实际代发者）与 `replyTo`；`markRead:false` 只预览不置已读 |
+| `/folders/:appname` | — | 文件夹列表 `{ folders: [{ name, type, totalMessages, unreadMessages }] }`；`type` 取自 SPECIAL-USE 标志：`inbox` / `sent` / `drafts` / `trash` / `junk` / `archive` / `flagged` / `all` / `custom`（读不到标志时按名称推断，仍不确定为 `custom`） |
+| `/search/:appname` | `keyword`、`start?`、`end?`、`folder?`、`textOverflow?`、`UTCoffset?`、`since?`、`before?` | 关键词搜索结果（当前按主题匹配、单文件夹）；`since` / `before` 同为日期筛选 |
 
 <Callout type="info">
-分页用 `start` / `end`（而非页码）；`folder` 默认为 `INBOX`；`textOverflow` 控制正文截断长度。
+分页用 `start` / `end`（而非页码）；`folder` 默认为 `INBOX`；`textOverflow` 控制正文截断长度；`since` / `before` 按内部日期（`YYYY-MM-DD`）筛选，可只传其一。
 </Callout>
 
 ---

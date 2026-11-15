@@ -14,6 +14,8 @@ description: 多路复用流式 WebSocket 反向隧道，用标准 HTTP 访问�
 
 支持：任意方法、二进制、并发（多 streamId）、实时流式（SSE / 大文件边下边发）、跨主机（X-Tunnel-Target）。
 
+此外还提供 **P2P 打洞**形态（STUN 反射 + 打洞信令）：服务端只做候选交换撮合，UDP 数据面由网关程序自实现；mux-v1 WS 中继全量保留作兜底。
+
 ---
 
 ## 网关程序接入（WebSocket）
@@ -28,8 +30,11 @@ description: 多路复用流式 WebSocket 反向隧道，用标准 HTTP 访问�
 连接（`ip` 为设备内网 IPv4/IPv6，缺失 / 非法返回 400）：
 
 ```
-wss://api.b4qaq.cn/api/v2/tunnel/connectDevice/<appname>?key=<设备apikey>&name=<设备名>&ip=<内网IP>[&lanBaseUrl=...]
+wss://api.b4qaq.cn/api/v2/tunnel/connectDevice/<appname>?key=<设备apikey>&name=<设备名>&ip=<内网IP>[&lanBaseUrl=...][&reserved=<预留码>]
 ```
+
+- **随机设备码**：服务端从 `100000–499999` 段分配。
+- **预留码（固定入口）**：在管理台登记预留码（6 位，`500000–999999`）后，连接 URL 加 `reserved=<预留码>` 即**每次拿到同一设备码**。校验失败连接被拒：服务端回 `{ "ready": false, "error": ... }` 文本帧后以 close code **4002** 关闭（原因：未注册 / 不属于该应用 / 已禁用 / 数据库异常）。
 
 连接成功服务端发首帧（JSON 文本）：
 
@@ -50,9 +55,11 @@ wss://api.b4qaq.cn/api/v2/tunnel/connectDevice/<appname>?key=<设备apikey>&name
 | END | `0x05` | 双向 | 无（body 结束） |
 | CANCEL | `0x06` | 双向 | 无（调用方放弃/超时） |
 | PING/PONG | `0x07/0x08` | 双向 | 无 |
+| CANDIDATE | `0x09` | S→D | **P2P 信令**：`u16 jsonLen\|JSON` = `{ticket, target, candidates: [{ip, port}…]}` |
+| ACK | `0x0a` | D→S | **P2P 信令应答**：`u16 jsonLen\|JSON` = `{ticket, candidates: [{ip, port}…], error?}` |
 
 <Callout type="info">
-u16 = 2 字节大端长度前缀；头 key/value 为 utf8。请求体已剔除调用方鉴权用的 Key 字段；设备按「读到 END」取体，不依赖 content-length。
+u16 = 2 字节大端长度前缀；头 key/value 为 utf8。请求体已剔除调用方鉴权用的 Key 字段；设备按「读到 END」取体，不依赖 content-length。`0x09`/`0x0a` 的 streamId 恒为 0；`target` 为 `''`（设备本机）或 `host:port`（局域网目标）。
 </Callout>
 
 ### 设备端处理流程（伪代码）
@@ -125,3 +132,62 @@ axios.delete(`/api/v2/tunnel/${CODE}/api/items/1`, { params: { Key: APIKey } });
 <Callout type="warn">
 **错误码**：设备码不存在 `404` ｜ 设备不在线 `503` ｜ key 无效 `401` ｜ 未开服务 / 封禁 `403` ｜ 等待响应头 15s 超时 `504` ｜ 断线 / 帧错误 `502`。全部端点 **noQuota**。
 </Callout>
+
+---
+
+## P2P 打洞（STUN 反射 + 打洞信令）
+
+P2P 链路的数据**通道**是调用方 ↔ 设备之间的直连 UDP（服务端只撮合，不碰数据面）：
+
+### 1. 设备侧准备
+
+1. **本地 UDP 收发端**：网关程序打开一个 UDP socket 监听，并另建 / 复用一个出口端口与调用方互通。
+2. **STUN 反射**（服务端 `udp/3479`，RFC 5389）：向服务端 STUN 发 Binding Request，解析 Binding Response 里的 **XOR-MAPPED-ADDRESS**，即 **srflx 候选**（NAT 映射）。限频每 IP 每秒 10 包；公网部署需在防火墙 / 安全组放行 **UDP 3479**（可用环境变量 `TUNNEL_UDP_PORT` 修改）。
+3. 生成候选列表：`[{ip: 内网IP, port}, {ip: 反射IP, port: 反射端口}]`（≤8 项有效值，坏项会被服务端清洗）。
+
+### 2. 调用方发起协商（HTTP 信令）
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/tunnel/p2p/<6位设备码>` |
+| **鉴权** | 与中继一致（`?key=` / Bearer / `x-api-key` / JSON body `Key`，转发前剥离） |
+
+**请求体：**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `ticket` | 是 | 1–64 字符的本次协商代号（调用方生成） |
+| `candidates` | 是 | 调用方候选（本地 + 自身 STUN 反射所得），1–8 项 `{ "ip", "port" }` |
+| `target` | 否 | `host:port`；缺省 = 设备本机（也可用 `X-Tunnel-Target` 头） |
+
+**成功（信令送达且设备就绪）：**
+
+```json
+{
+  "status": 200,
+  "message": "success",
+  "result": {
+    "via": "p2p",
+    "ticket": "…",
+    "candidates": [ { "ip": "203.0.113.9", "port": 52000 } ],
+    "target": "192.168.1.20:9000",
+    "device": { "name": "office-pc", "ip": "192.168.1.10", "lanBaseUrl": "" }
+  }
+}
+```
+
+**信令失败（HTTP 仍 200，回落提示）：**
+
+```json
+{ "status": 200, "message": "success", "result": { "via": "relay", "error": "信令等待超时" } }
+```
+
+<Callout type="warn">
+`via: "relay"` 表示 P2P 协商未成（超时 / 设备离线 / 设备报错），调用方应**改走中继路径**（上一章 `/<设备码>/…`）。鉴权失败 / 格式错误仍是 400 / 401 / 403 / 404。
+</Callout>
+
+### 3. 设备视角的信令转发
+
+- 设备收到 `0x09` 帧：解析 `{ticket, target, candidates}`，在自身 UDP socket 上**向每个候选**打洞探测（send + 心跳保 NAT 表项），随后**必须回** `0x0a` 帧：`{ticket, candidates: [{ip: 反射IP, port}, {ip: 内网IP, port}]}`；打洞引擎初始化失败时回 `{ticket, error: "原因"}`。
+- 服务端据此响应调用方的 HTTP 请求，信令超时默认 5s。
+- **UDP 数据面（可靠传输、重传、拥塞控制、加密）由网关程序自实现**（KCP / 纯 UDP+ARQ 等任选），服务端只做反射与撮合。
