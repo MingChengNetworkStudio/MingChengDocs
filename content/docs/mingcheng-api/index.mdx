@@ -19,7 +19,7 @@ import {
 
 # 简介
 
-MingChengAPI 是一个高自由度、开放的第三方快应用 API 服务，为开发者提供设备验证、天气数据、邮件服务、AI 模型中转、AI 任务、联网搜索、设备隧道等功能。
+MingChengAPI 是一个高自由度、开放的第三方快应用 API 服务，为开发者提供设备验证、天气数据、邮件服务、AI 模型中转、AI 任务、联网搜索、设备组网等功能。
 其具有可拓展性强，开发者友好，稳定安全等特点。
 
 ## API基础信息
@@ -138,10 +138,10 @@ https://api.b4qaq.cn/api/v2/payment/afdian/webhook
   </Card>
   <Card
     icon={<NetworkIcon className="text-pink-400" weight="duotone" />}
-    title="设备隧道"
-    href="/docs/mingcheng-api/tunnel"
+    title="设备组网 Mesh"
+    href="/docs/mingcheng-api/mesh"
   >
-    多路复用流式 WebSocket 反向隧道：标准 HTTP 访问设备本机 / 局域网主机
+    子节点注册 / 心跳 / 发现与 frp relay 调度，业务流量直连不经 API
   </Card>
   <Card
     icon={<MegaphoneIcon className="text-orange-400" weight="duotone" />}

@@ -36,7 +36,7 @@ description: 轮询方法的异步 AI 对话 / 工具调用任务
 | `response_format` / `stop` | — | 否 | 输出格式 / 停止词 |
 | `tools` | array | 否 | 1–20 项，每项 `{ "type?": "function", "function": { "name": "…（≤128）" } }`（`type` 可省略，默认 `function`） |
 | `tool_choice` | — | 否 | 工具调用策略 |
-| `thinking` | string | 否 | 思考强度档位 `off` / `low` / `mid` / `high`：上游为官方 AI 中转时原样透传（由中转按协议翻译）；直连外部上游时本地翻译为 `reasoning_effort`（GLM 系附 `enable_thinking`；`off` 剥除参数、交由上游默认） |
+| `thinking` | string | 否 | 思考强度档位 `off` / `low` / `mid` / `high`：上游为官方 AI 中转时原样透传（由中转按协议翻译）；直连外部上游时本地翻译为 `reasoning_effort`（GLM 系附 `enable_thinking`）。`off`：GLM 系显式 `enable_thinking:false`（智谱默认开、删参关不掉），其余上游仅剥除参数 |
 | `velaPrompt` | bool | 否 | `true` 时注入 Vela 系统提示 |
 
 **成功 201** `result` 为任务对象（首帧 `status` 多为 `queued`），message「AI 任务已创建」。

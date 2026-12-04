@@ -230,7 +230,7 @@ public_key.verify(
 | `normal` / `free-limit`（买断/次数制） | `ALLRequests`、`UseRequests`、`FreeRequests`：总额 / 已用 / 剩余（字符串） |
 | `free-share`（免费共享池） | 同样返回 `ALLRequests`/`UseRequests`/`FreeRequests`；免费用户取共享池计数器，付费用户取本设备 |
 
-设备挂载了附加包（addon 商品）时，另返回 `addons` 明细数组：`[{ "orderId": 1, "productName": "…", "num": 100, "used": 3, "paidAt": "…" }]`（附加包次数与支付时间）。附加包扣费为**覆盖式按次**：包有剩余次数时本次调用只扣包、设备内置额度不动，耗尽后自动回落内置计费。
+所有计费模式都会返回 `addons` 附加包明细数组（查询失败降级为空数组）：`[{ "orderId": 1, "productName": "…", "num": 100, "used": 3, "paidAt": "…" }]`，剩余次数 = `num - used`。附加包扣费为**覆盖式按次**：包有剩余次数时本次调用只扣包、设备内置额度不动，耗尽后自动回落内置计费。
 
 **错误：** 401 缺少鉴权 / Key 无效 / 设备被封禁或过期；404 设备或应用不存在。
 

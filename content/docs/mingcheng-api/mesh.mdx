@@ -1,0 +1,228 @@
+---
+title: 设备组网 Mesh
+icon: Network
+description: 子节点注册、心跳、发现与 relay 调度的控制面
+---
+
+> 模块类型：service ｜ 基础路径：`/api/v2/mesh` ｜ 鉴权：无需鉴权（控制面）｜ **noQuota**
+
+<Callout type="warn">
+本模块**替代旧「设备隧道」**：旧 WebSocket 中继、STUN / P2P 打洞与预留码接口已全部下线。
+</Callout>
+
+mesh 只负责**注册、心跳、发现与 relay 调度**（控制面）：业务请求和文件流量由调用方**直连节点**，或经公网 **frp relay** 转发，**不经过 API 主服务器**。中继使用 frp 官方 frps / frpc，不自研隧道协议。
+
+全部接口为 `POST + JSON`。成功返回 `{ "status": 200, "result": <数据>, "message": "success" }`；失败返回对应 HTTP 状态码 + `{ "status": <码>, "result": "<中文错误>" }`。
+
+## 核心概念
+
+| 概念 | 说明 |
+|---|---|
+| `role` | `worker`（业务节点，默认）/ `relay`（公网中继）/ `both`（两者兼备） |
+| `features` | **业务能力声明**（对象，如 `{ "transcode": true }`）；worker / both 至少一个 `true`，relay 可为空。旧 `service` 字段已删除，传入返回 400 |
+| `visibility` | `public`（默认）/ `key` / `password`；key / password 节点仅在调用方持凭据时可被发现 |
+| `deviceInfo` | 统一设备资料：`deviceName` / `deviceCode` / `region` / `version` / `osVersion` / `config`（硬件配置对象）/ `localPort` |
+| `deviceCode` | **稳定身份**：同 `appname + deviceCode` 重新注册继承现有 nodeId；记录过期后由其 SHA-256 前 24 位派生同一个 nodeId。重注册会轮换 `nodeSecret`，旧进程心跳立即 403 |
+
+节点运行期状态不写数据库：**20 秒心跳**保活，90 秒无心跳置 `offline`。
+
+---
+
+## 注册节点
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/enroll` |
+| **说明** | 注册 worker / relay 节点，返回身份凭据与数据面地址 |
+
+**请求体：**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `appname` | string? | 所属应用；`*` 表示全站，缺省 `*` |
+| `role` | string? | `worker`（默认）/ `relay` / `both` |
+| `features` | object | 能力声明；worker / both 至少一个 `true` |
+| `visibility` | string? | `public`（默认）/ `key` / `password` |
+| `key` / `password` | string? | 对应可见性的凭据；password 仅存 SHA-256 |
+| `publicBaseUrl` | string? | 公网入口，可带端口与路径前缀，不允许 query / hash |
+| `declaredPublic` | bool? | 缺省按 `publicBaseUrl` 推断；false / 无地址 = NAT 内网节点 |
+| `capacity` | number? | **relay 专用**，最大承载 worker 数，缺省 50 |
+| `serving` | bool? | 业务自身是否可用，缺省 `true` |
+| `deviceInfo` | object? | 设备资料（见核心概念） |
+| `load` | number? | 0–1，越低越优先 |
+
+**成功 200**（worker，NAT 场景）：`result` 含 `nodeId`、`nodeSecret`（**仅本次返回，节点须安全保存**）、`heartbeatInterval: 20`、frp 调度信息与数据面地址：
+
+```json
+{
+  "nodeId": "24位hex",
+  "nodeSecret": "仅本次返回，请节点安全保存",
+  "heartbeatInterval": 20,
+  "frp": {
+    "action": "assign",
+    "generation": 1,
+    "frpc": {
+      "server": "https://relay.example.com:8080",
+      "token": "relay 的 frpc 鉴权 token",
+      "nodeId": "<workerNodeId>",
+      "nodeToken": "该 worker 的独立令牌",
+      "localPort": 18080,
+      "vhostPath": "/n/<nodeId>",
+      "nodeUrl": "https://relay.example.com:8080/n/<nodeId>"
+    }
+  },
+  "address": "https://relay.example.com:8080/n/<nodeId>",
+  "via": "relay",
+  "healthUrl": "https://relay.example.com:8080/n/<nodeId>/health"
+}
+```
+
+- 公网 worker `frpc = null`、`action: "none"`（直连，不需要 frpc）。
+- relay 节点返回 `frp.frps`（frps 配置生成所需的 `bindUrl` / `token` / `vhostHost` / 插件回调信息）。
+- **NAT worker 注册时没有可用公网 relay → 503 且不保存节点**；relay 满容量同样拒绝。
+
+---
+
+## 心跳
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/heartbeat` |
+| **说明** | 保活并获取 relay 调度状态；建议每 20 秒一次 |
+
+**请求体：** `{ nodeId, nodeSecret, load?, status?, serving?, deviceInfo? }`；`status` ∈ `online / busy / draining`；`deviceInfo` 增量合并（`config` 按字段合并）。
+
+**返回：** `{ ok: true, serverTime, frp: { action, generation, frpc? } }`。`frp.action` 状态机：
+
+| action | 含义 | 节点应做什么 |
+|---|---|---|
+| `none` | 公网直连，不需要 frpc | 不动 frpc |
+| `assign` | 首次分配 relay | 写配置并启动 frpc |
+| `keep` | 配置未变 | **什么都不做** |
+| `switch` | relay 变更 | 热重载 / 重启 frpc |
+| `lost` | 所有 relay 不可用 | 停 frpc 等待恢复，期间不接业务 |
+
+secret 错误 → **403**；记录过期 → **404**（SDK 默认自动重新 enroll）。
+
+---
+
+## 注销
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/unregister` |
+| **说明** | 注销节点 |
+
+**请求体：** `{ nodeId, nodeSecret }` → `{ "ok": true }`。
+
+---
+
+## 条件列表
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/list` |
+| **说明** | 按条件发现节点 |
+
+**请求体：** `{ appname?, feature?, region?, status?, serving?, key?, password? }`（旧 `online` 参数已删除）。
+
+- **默认只返回公共节点**：`visibility=key / password` 的私有节点在无凭据时被过滤。
+- **带 apiKey 调用**（`key` 或 `accessKey` 字段）：结果加入该 key 授权的**全部私有节点**且排在公共节点之前；其他 key 的私有节点不返回。
+- `password` 凭据匹配的节点同样加入结果集。
+
+**返回（节点对象）：**
+
+```json
+{
+  "id": "...",
+  "name": "我的转码服务器",
+  "appname": "BiliMax",
+  "role": "worker",
+  "features": { "transcode": true },
+  "load": 0.2,
+  "status": "online",
+  "serving": true,
+  "reachable": true,
+  "address": "https://relay.example.com/n/<id>",
+  "healthUrl": "https://relay.example.com/n/<id>/health",
+  "via": "relay"
+}
+```
+
+- `reachable`：当前是否算得出可用数据面地址；`serving`：节点自报业务是否可用。
+- 只认节点实际绑定的 relay；relay 掉线后 `address = null`、`via: "unavailable"`。
+- 不返回 secret、passwordHash、accessKey、frpToken、frpNodeToken。
+
+---
+
+## 节点详情
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/detail` |
+| **说明** | **精确 ID 查询**（不支持按名称模糊匹配），是连接指定私有节点的入口 |
+
+**请求体：**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 节点 daemonID：接受 `nodeId`（24 位 hex）或 `deviceCode`（可读别名）；也兼容写成 `nodeId` / `deviceCode` 字段名，三者等价 |
+| `key` / `accessKey` | 条件必填 | `visibility=key` 的节点必须传匹配的 key |
+| `password` | 条件必填 | `visibility=password` 的节点必须传匹配密码 |
+
+**放行规则：** public 节点只传 `id`；key 节点 `{id, key}`、password 节点 `{id, password}`，缺凭据或不符 → **403**；id 缺失 → **400**；不存在 → **404**。
+
+**返回：** 列表字段基础上增加 `visibility`、`relayRequired`、`relayId`、`relayGeneration`、`servingAt`、`deviceInfo`、`lastSeenAt`、`frp`（NAT 节点含 `localPort` / `vhostPath` / `relayNodeId` / `relayName` / `relayServer`）。拿到 `address` / `healthUrl` 后直连即可。
+
+---
+
+## 推荐节点
+
+| 项目 | 内容 |
+|------|------|
+| **API** | `POST /api/v2/mesh/recommend` |
+| **说明** | 返回最适合调用的候选节点，支持故障转移 |
+
+**请求体：**
+
+| 字段 | 说明 |
+|---|---|
+| `appname?` / `feature?` | 过滤条件 |
+| `key?` / `password?` | key / password 节点的访问凭据 |
+| `exclude?` | 已失败节点的 nodeId 数组（故障转移） |
+| `limit?` | 返回候选数 1–10，默认 1 |
+| `prefer?` | `auto`（默认，直连优先）/ `direct` / `relay` |
+
+过滤链：`status ∈ online/busy` → 应用 / 能力 → `serving !== false` → 凭据 → 排除 `exclude` → 直连优先 → 已绑定 relay 可解析。
+
+**候选：** `{ nodeId, name, address, via: "direct"|"relay", connectToken, healthUrl, load }`；`limit > 1` 时顶层字段等于第一个候选并附 `candidates[]`。无可用节点 → **503**。
+
+---
+
+## 标准健康检查
+
+节点统一提供 `<address>/health`（NAT 节点由 SDK 边缘代理提供），返回 `{ status: "ok", nodeId, features, deviceInfo, version, load, uptime, timestamp, ... }`。API 不代替节点做公网探测，调用方应先 `checkHealth` 再发业务请求。
+
+---
+
+## SDK 与调用示例
+
+官方 SDK 为 `@mingcheng/mesh-sdk`：节点侧提供 frps 配置生成、frpc 进程托管与 `createEdgeProxy()` 边缘代理（监听 `localPort`、剥离 `/n/<nodeId>` 前缀转发业务端口、内置 `/health`）；调用方提供 `MeshClient` 与 `BusinessClient`：
+
+```js
+const { MeshClient, BusinessClient } = require('@mingcheng/mesh-sdk');
+const mesh = new MeshClient({ baseUrl: 'https://api.b4qaq.cn/api/v2/mesh' });
+const client = new BusinessClient({ mesh, retries: 2 });
+
+const { response, nodeId, via } = await client.call('/api/transcode', {
+  filter: { appname: 'BiliMax', feature: 'transcode' },
+  method: 'POST',
+  body: { url: '...' }
+});
+```
+
+失败链：health 检查失败 / 5xx / 网络错误 → 当前 nodeId 加入 `exclude` → 重新 recommend → 最多 `retries` 次，不会重复命中同一个坏节点。
+
+<Callout type="info">
+自建公网 relay（frps）与 NAT 节点的完整部署步骤、环境变量与 systemd 配置，参考仓库 `docs/modules/mesh-deploy.md` 部署手册；生产环境必须配置 frps 插件回调鉴权（`MESH_PUBLIC_API_URL`）。
+</Callout>
